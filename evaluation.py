@@ -59,5 +59,52 @@ def best_threshold(y_true, proba):
     return best_t, best_score
 
 
+def validate(model, X_train, y_train, X_val, y_val):
+    """
+    Train a model and evaluate it on the validation set.
+
+    The model is cloned, fitted on the training set, and its churn
+    probabilities on the validation set are used to choose the
+    threshold that maximizes balanced accuracy.
+
+    Parameters
+    ----------
+    model : sklearn estimator
+        Unfitted classifier with a predict_proba method.
+    X_train : pandas.DataFrame of shape (n_train, n_features)
+        Training features, one row per user.
+    y_train : pandas.Series of shape (n_train,)
+        Training labels (0 = no churn, 1 = churn).
+    X_val : pandas.DataFrame of shape (n_val, n_features)
+        Validation features, one row per user.
+    y_val : pandas.Series of shape (n_val,)
+        Validation labels (0 = no churn, 1 = churn).
+
+    Returns
+    -------
+    score : float
+        Balanced accuracy on the validation set with the best threshold.
+    t : float
+        Best probability threshold.
+    model : sklearn estimator
+        Fitted copy of the model.
+    """
+    # copy of the model so the original is not modified
+    model = clone(model)
+    
+    # train on the training set
+    model.fit(X_train, y_train)
+
+    # probability of churn (class 1) on the validation set
+    proba = model.predict_proba(X_val)[:, 1]
+
+    # choose the best threshold on the validation set
+    t, score = best_threshold(y_val, proba)
+
+    return score, t, model
+
+
+
+
 
 
