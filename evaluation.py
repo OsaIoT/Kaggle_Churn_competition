@@ -104,6 +104,46 @@ def validate(model, X_train, y_train, X_val, y_val):
     return score, t, model
 
 
+def make_submission(ids, preds, path):
+    """
+    Takes the ids and the predictions and creates a .csv file.
+
+    It performs some sanity checks before saving, excluding the 
+    pandas default index.
+
+    Parameters
+    ----------
+    ids : array-like of shape (n_users, )
+        The number representing each observation
+    preds : array-like of shape(n_users, )
+        Contains the prediction, either 0 or 1
+    path : str
+        Tells where the file will be saved 
+
+    Returns
+    -------
+    submission : pandas.DataFrame
+        Table with two columns, id and target, also saved to path. 
+    """
+
+    # make it work even with lists
+    ids = np.asarray(ids)
+    preds = np.asarray(preds)
+
+    # sanity checks before savings
+    assert len(ids) == len(preds)
+    assert set(preds) <= {0, 1}
+    assert len(set(ids)) == len(ids)
+
+    # build the submission table with the exact column names
+    submission = pd.DataFrame({"id": ids, "target": preds})
+
+    # save without pandas index column
+    submission.to_csv(path, index = False)
+
+    return submission
+
+
 
 
 
