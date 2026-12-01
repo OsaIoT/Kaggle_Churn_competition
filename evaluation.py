@@ -3,6 +3,9 @@ import pandas as pd
 from sklearn.metrics import balanced_accuracy_score
 from sklearn.base import clone
 
+# file with the ids that Kaggle expects in every submission
+EXAMPLE_SUBMISSION = "data/example_submission.csv"
+
 def evaluate(y_true, y_pred):
     """
     Evaluate the performance of a model using balanced accuracy score.
@@ -38,8 +41,8 @@ def best_threshold(y_true, proba):
     # make it work even with lists
     proba = np.asarray(proba)
 
-    # candidate thresholds
-    thresholds = np.arange(0.05, 0.96, 0.01)
+    # candidate thresholds, rounded so they print as 0.21 and not 0.21000000000000002
+    thresholds = np.round(np.arange(0.05, 0.96, 0.01), 2)
 
     # initialize best threshold and best score 
     best_t = 0.5
@@ -114,9 +117,10 @@ def make_submission(ids, preds, path):
     Parameters
     ----------
     ids : array-like of shape (n_users, )
-        The number representing each observation
+        User ids of the test set (strings or integers). They must be
+        exactly the ids of example_submission.csv.
     preds : array-like of shape(n_users, )
-        Contains the prediction, either 0 or 1
+        Contains the prediction, either 0 or 1 (booleans are written as 0/1)
     path : str
         Tells where the file will be saved 
 
@@ -131,12 +135,18 @@ def make_submission(ids, preds, path):
     preds = np.asarray(preds)
 
     # sanity checks before savings
-    assert len(ids) == len(preds)
-    assert set(preds) <= {0, 1}
-    assert len(set(ids)) == len(ids)
+    assert len(ids) == len(preds), "ids and preds have different lengths"
+    assert set(preds) <= {0, 1}, "preds must contain only 0 and 1"
+    assert len(set(ids)) == len(ids), "duplicated ids"
 
-    # build the submission table with the exact column names
-    submission = pd.DataFrame({"id": ids, "target": preds})
+    # same users as the example submission: compare as strings, because
+    # userId is a string in the parquet files and an integer in the csv
+    example_ids = pd.read_csv(EXAMPLE_SUBMISSION)["id"].astype(str)
+    assert set(ids.astype(str)) == set(example_ids), "ids differ from example_submission.csv"
+
+    # build the submission table with the exact column names;
+    # astype(int) writes 0/1 even when preds are booleans (True/False)
+    submission = pd.DataFrame({"id": ids.astype(np.int64), "target": preds.astype(int)})
 
     # save without pandas index column
     submission.to_csv(path, index = False)
