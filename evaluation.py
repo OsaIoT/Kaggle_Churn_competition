@@ -1,3 +1,4 @@
+import os
 import numpy as np
 import pandas as pd
 from sklearn.metrics import balanced_accuracy_score
@@ -148,7 +149,9 @@ def make_submission(ids, preds, path):
     # astype(int) writes 0/1 even when preds are booleans (True/False)
     submission = pd.DataFrame({"id": ids.astype(np.int64), "target": preds.astype(int)})
 
-    # save without pandas index column
+    # save without pandas index column; the folder (e.g. submissions/) is
+    # not in git, so create it if it does not exist yet
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     submission.to_csv(path, index = False)
 
     return submission
