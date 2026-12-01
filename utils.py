@@ -92,6 +92,13 @@ def make_labels(df, cutoff, horizon=HORIZON):
     -------
     y : pandas.Series of 0/1, indexed by userId and sorted by userId
     """
+    # the label period must lie inside the data: otherwise the cancellations
+    # after DATA_END are missing and those churners would get label 0
+    if cutoff + horizon > DATA_END:
+        raise ValueError(
+            f"label period {cutoff.date()} + {horizon.days} days ends after the data ({DATA_END.date()})"
+        )
+
     # users seen before the cutoff, minus those who have already cancelled
     before = df[df["time"] < cutoff]
     users = pd.Index(before["userId"].unique(), name="userId")
@@ -129,6 +136,14 @@ def make_features(df, cutoff):
     """
     # never use events after the cutoff
     df = df[df["time"] < cutoff]
+
+    # the activity window must lie inside the data: otherwise the counts cover
+    # fewer days than in test and the features are not comparable
+    if cutoff - FEATURE_WINDOW < DATA_START:
+        raise ValueError(
+            f"cutoff {cutoff.date()} too early: the {FEATURE_WINDOW.days}-day feature window "
+            f"would start before the data ({DATA_START.date()})"
+        )
 
     # profile, from the last event of each user before the cutoff.
     # days_since_last_event is capped at FEATURE_WINDOW: at TRAIN_CUTOFF there are
