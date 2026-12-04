@@ -73,6 +73,13 @@ TRAIN_CUTOFFS = snapshot_cutoffs(TRAIN_CUTOFF)  # 15, 19, 23, 27, 31 Oct
 # final model for the test: the same snapshots one HORIZON later
 FINAL_CUTOFFS = snapshot_cutoffs(VAL_CUTOFF)    # 25, 29 Oct, 2, 6, 10 Nov
 
+# Cross-validation (cv_folds): one validation cutoff has about 670 churners, so
+# its balanced accuracy moves by about 0.01 by chance. CV validates at three
+# cutoffs and splits the users into N_USER_FOLDS groups, because the test users
+# are never in train: a model is never scored on users it was trained on.
+CV_CUTOFFS = [VAL_CUTOFF - 2 * SNAPSHOT_STEP, VAL_CUTOFF - SNAPSHOT_STEP, VAL_CUTOFF]  # 2, 6, 10 Nov
+N_USER_FOLDS = 5
+
 RANDOM_STATE = 42
 
 # a user churns when they reach this page (always their last event)
@@ -368,3 +375,100 @@ def build_stacked_dataset(df, cutoffs, horizon=HORIZON, features=make_rate_featu
     X = pd.concat([X for X, _ in snapshots], keys=cutoffs, names=["cutoff", "userId"])
     y = pd.concat([y for _, y in snapshots], keys=cutoffs, names=["cutoff", "userId"])
     return X, y
+
+
+# ---------------------------------------------------------------------
+# Time-based cross-validation
+# ---------------------------------------------------------------------
+def cv_train_cutoffs(val_cutoff):
+    """
+    Training snapshots of the cross-validation fold that validates at val_cutoff.
+
+    All the cutoffs SNAPSHOT_STEP apart whose label period ends by val_cutoff
+    and that have at least MIN_HISTORY of data before them: 3, 4 and 5
+    snapshots for the three CV_CUTOFFS, TRAIN_CUTOFFS for VAL_CUTOFF.
+
+    Parameters
+    ----------
+    val_cutoff : pandas.Timestamp
+        Validation cutoff of the fold.
+
+    Returns
+    -------
+    cutoffs : list of pandas.Timestamp, sorted from the oldest
+    """
+    last_cutoff = val_cutoff - HORIZON
+    n_snapshots = (last_cutoff - MIN_HISTORY - DATA_START) // SNAPSHOT_STEP + 1
+    return snapshot_cutoffs(last_cutoff, n_snapshots)
+
+
+def build_cv_dataset(df, features=make_rate_features, horizon=HORIZON):
+    """
+    Features and labels at every cutoff that the cross-validation needs, stacked.
+
+    The training cutoffs of all the folds and the CV_CUTOFFS, each computed
+    once: cv_folds then picks the rows of each fold.
+
+    Parameters
+    ----------
+    df : pandas.DataFrame
+        Event log with the columns in COLUMNS (the train set).
+    features : function, default make_rate_features
+        Function that computes the features, called as features(df, cutoff).
+    horizon : pandas.Timedelta, default HORIZON
+        Length of the period after each cutoff.
+
+    Returns
+    -------
+    X, y : as in build_stacked_dataset, indexed by (cutoff, userId)
+    """
+    cutoffs = {cutoff for val_cutoff in CV_CUTOFFS for cutoff in cv_train_cutoffs(val_cutoff)}
+    return build_stacked_dataset(df, sorted(cutoffs | set(CV_CUTOFFS)), horizon, features)
+
+
+def cv_folds(index, n_user_folds=N_USER_FOLDS, val_cutoffs=CV_CUTOFFS,
+             train_cutoffs=cv_train_cutoffs, seed=RANDOM_STATE):
+    """
+    Rows of every fold of the time-based cross-validation.
+
+    The users are split at random into n_user_folds groups, the same at every
+    cutoff. For each validation cutoff v and each group k, the fold trains on
+    the snapshots at train_cutoffs(v) of the users outside group k, and
+    validates on the users of group k at v. So every user is validated once at
+    each cutoff, by a model that never saw them, like the test users.
+
+    Parameters
+    ----------
+    index : pandas.MultiIndex
+        Index (cutoff, userId) of the X of build_cv_dataset.
+    n_user_folds : int, default N_USER_FOLDS
+        Number of groups of users.
+    val_cutoffs : list of pandas.Timestamp, default CV_CUTOFFS
+        Validation cutoffs; the index must contain them and their training cutoffs.
+    train_cutoffs : function, default cv_train_cutoffs
+        Training cutoffs of the fold that validates at v, called as train_cutoffs(v).
+        Their label periods must end by v.
+    seed : int, default RANDOM_STATE
+        Seed of the random split of the users.
+
+    Yields
+    ------
+    val_cutoff : pandas.Timestamp
+    k : int
+        Group of users validated in this fold.
+    train_rows, val_rows : numpy.ndarray of bool
+        Rows of index to train on and to validate on.
+    """
+    cutoffs = index.get_level_values("cutoff")
+    users = index.get_level_values("userId")
+
+    # sorting first makes the split depend only on the seed, not on the row order
+    shuffled = pd.Series(users.unique()).sort_values().sample(frac=1, random_state=seed)
+    group = pd.Series(range(len(shuffled)), index=shuffled.to_numpy()) % n_user_folds
+    user_group = group.reindex(users).to_numpy()
+
+    for val_cutoff in val_cutoffs:
+        train_time = cutoffs.isin(train_cutoffs(val_cutoff))
+        val_time = cutoffs == val_cutoff
+        for k in range(n_user_folds):
+            yield val_cutoff, k, train_time & (user_group != k), val_time & (user_group == k)
