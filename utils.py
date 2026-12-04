@@ -113,13 +113,17 @@ def load_data(columns=COLUMNS):
     return train, test
 
 
-def make_labels(df, cutoff, horizon=HORIZON):
+def make_labels(df, cutoff, horizon=HORIZON, only_active=True):
     """
-    Churn label of every user that can still churn at the cutoff.
+    Churn label of the users that look like the test users at the cutoff.
 
-    A user is kept if they have at least one event before the cutoff and
-    have not cancelled before it, like the test users. The label is 1 if
-    the user reaches CHURN_PAGE in [cutoff, cutoff + horizon), 0 otherwise.
+    A user is kept if they have at least one event before the cutoff, have
+    not cancelled before it and, with only_active, have at least one event
+    in the label period [cutoff, cutoff + horizon). The test users seem to be
+    chosen this way: on Kaggle the Thumbs Down rule of 01_baseline scores
+    0.604, about its score on these users (0.62) and far from its score on
+    all the users (0.65). The label is 1 if the user reaches CHURN_PAGE in
+    the label period, 0 otherwise.
 
     Parameters
     ----------
@@ -129,6 +133,10 @@ def make_labels(df, cutoff, horizon=HORIZON):
         End of the observed period.
     horizon : pandas.Timedelta, default HORIZON
         Length of the period after the cutoff.
+    only_active : bool, default True
+        Keep only the users with an event in the label period, like the test.
+        False keeps every user that can still churn (the first validation,
+        used only to compare the two in 01_baseline).
 
     Returns
     -------
@@ -147,8 +155,14 @@ def make_labels(df, cutoff, horizon=HORIZON):
     cancelled_before = before.loc[before["page"] == CHURN_PAGE, "userId"].unique()
     users = users.difference(cancelled_before)  # also sorts the users
 
-    # users who cancel in the period after the cutoff
+    # events in the label period, after the cutoff
     after = df[(df["time"] >= cutoff) & (df["time"] < cutoff + horizon)]
+
+    # like the test users, keep only those who come back in the label period
+    if only_active:
+        users = users[users.isin(after["userId"].unique())]
+
+    # users who cancel in the label period
     churned = after.loc[after["page"] == CHURN_PAGE, "userId"].unique()
 
     return pd.Series(users.isin(churned).astype(int), index=users, name="churn")
