@@ -15,7 +15,7 @@ DATA_START = pd.Timestamp("2018-10-01")  # first day of train and test
 DATA_END = pd.Timestamp("2018-11-20")    # last event of train and test (at 00:00:00)
 
 # Length of the period after a cutoff in which we look for a cancellation.
-# Provisional: the length of the test period is not stated, to confirm with the prof.
+# The task: predict a visit to "Cancellation Confirmation" in the 10 days after 20 Nov.
 HORIZON = pd.Timedelta(days=10)
 
 # Validation: features before VAL_CUTOFF, label in the last HORIZON of the data.
