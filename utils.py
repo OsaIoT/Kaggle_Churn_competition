@@ -36,6 +36,43 @@ assert TRAIN_CUTOFF - FEATURE_WINDOW >= DATA_START, "FEATURE_WINDOW starts befor
 # different amounts of history. Every cutoff needs at least MIN_HISTORY of data.
 MIN_HISTORY = pd.Timedelta(days=14)
 
+# Training snapshots: the same users seen at N_SNAPSHOTS cutoffs, SNAPSHOT_STEP
+# apart, stacked one below the other. More snapshots, more churners to learn from.
+N_SNAPSHOTS = 5
+SNAPSHOT_STEP = pd.Timedelta(days=4)
+
+
+def snapshot_cutoffs(last_cutoff, n_snapshots=N_SNAPSHOTS):
+    """
+    Cutoffs of the training snapshots, from the oldest to last_cutoff.
+
+    To validate at a cutoff c, train on snapshot_cutoffs(c - HORIZON): the
+    label period of the last snapshot then ends exactly at c.
+
+    Parameters
+    ----------
+    last_cutoff : pandas.Timestamp
+        Cutoff of the most recent snapshot.
+    n_snapshots : int, default N_SNAPSHOTS
+        Number of snapshots, SNAPSHOT_STEP apart.
+
+    Returns
+    -------
+    cutoffs : list of pandas.Timestamp, sorted from the oldest
+    """
+    cutoffs = [last_cutoff - k * SNAPSHOT_STEP for k in reversed(range(n_snapshots))]
+    if cutoffs[0] - MIN_HISTORY < DATA_START:
+        raise ValueError(
+            f"first snapshot {cutoffs[0].date()} has less than {MIN_HISTORY.days} days of data before it"
+        )
+    return cutoffs
+
+
+# train: the label period of the last snapshot ends at VAL_CUTOFF
+TRAIN_CUTOFFS = snapshot_cutoffs(TRAIN_CUTOFF)  # 15, 19, 23, 27, 31 Oct
+# final model for the test: the same snapshots one HORIZON later
+FINAL_CUTOFFS = snapshot_cutoffs(VAL_CUTOFF)    # 25, 29 Oct, 2, 6, 10 Nov
+
 RANDOM_STATE = 42
 
 # a user churns when they reach this page (always their last event)
@@ -285,4 +322,35 @@ def build_dataset(df, cutoff, horizon=HORIZON, features=make_features):
     """
     y = make_labels(df, cutoff, horizon)
     X = features(df, cutoff).loc[y.index]
+    return X, y
+
+
+def build_stacked_dataset(df, cutoffs, horizon=HORIZON, features=make_rate_features):
+    """
+    Features and labels at several cutoffs (snapshots), stacked one below the other.
+
+    Each snapshot is build_dataset(df, cutoff, horizon, features), so a user
+    appears once for every cutoff at which they can still churn.
+
+    Parameters
+    ----------
+    df : pandas.DataFrame
+        Event log with the columns in COLUMNS (the train set).
+    cutoffs : list of pandas.Timestamp
+        TRAIN_CUTOFFS for the training set, FINAL_CUTOFFS for the final model.
+    horizon : pandas.Timedelta, default HORIZON
+        Length of the period after each cutoff.
+    features : function, default make_rate_features
+        Function that computes the features, called as features(df, cutoff).
+
+    Returns
+    -------
+    X : pandas.DataFrame
+        Features, one row per (cutoff, user), indexed by (cutoff, userId).
+    y : pandas.Series
+        Labels, same rows in the same order as X.
+    """
+    snapshots = [build_dataset(df, cutoff, horizon, features) for cutoff in cutoffs]
+    X = pd.concat([X for X, _ in snapshots], keys=cutoffs, names=["cutoff", "userId"])
+    y = pd.concat([y for _, y in snapshots], keys=cutoffs, names=["cutoff", "userId"])
     return X, y
