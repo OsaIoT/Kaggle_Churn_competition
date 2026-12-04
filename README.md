@@ -19,13 +19,19 @@ The first notebooks train on one cutoff (31 Oct) with `make_features`, counts in
 | final model | 25, 29 Oct, 2, 6, 10 Nov (`FINAL_CUTOFFS`) | cancels in the 10 days after each cutoff, by 20 Nov |
 | test | 20 Nov (`TEST_CUTOFF`) | hidden (after 20 Nov) |
 
+One validation cutoff has about 670 churners, so its balanced accuracy moves by about 0.01 by chance. To compare models and features we also cross-validate with `cv_folds`:
+- three validation cutoffs (2, 6 and 10 Nov, `CV_CUTOFFS`), each trained on the snapshots whose label period ends by it;
+- the users are split into 5 groups, so a model is never scored on users it was trained on, like the test users, who are never in train.
+
+The Kaggle leaderboard shows only part of the test, and the final evaluation uses data that are not on Kaggle: models are chosen by cross-validation, not by the leaderboard.
+
 Every experiment notebook follows the same steps: build the data with `utils.py`, train a model, score it with `validate`, submit with `make_submission`, add a row to `results.md`. Shared code is never copied into a notebook.
 
 ## Files
 
 | File | What it does |
 |---|---|
-| `utils.py` | Constants (cutoffs, snapshots, horizon, seed), data loading, labels, features (counts and rates per day), stacked datasets |
+| `utils.py` | Constants (cutoffs, snapshots, horizon, seed), data loading, labels, features (counts and rates per day), stacked datasets, cross-validation folds |
 | `evaluation.py` | Balanced accuracy, threshold choice, `validate`, `make_submission` |
 | `00_eda.ipynb` | Data exploration |
 | `01_baseline.ipynb` | Always-0 and hand-written rule: the scores to beat, first submission |
