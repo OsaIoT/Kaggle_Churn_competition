@@ -31,6 +31,11 @@ TEST_CUTOFF = DATA_END + pd.Timedelta(seconds=1)
 FEATURE_WINDOW = pd.Timedelta(days=30)
 assert TRAIN_CUTOFF - FEATURE_WINDOW >= DATA_START, "FEATURE_WINDOW starts before the data"
 
+# Rate features (make_rate_features) use the whole history before the cutoff,
+# divided by its length in days, so they can be compared between cutoffs with
+# different amounts of history. Every cutoff needs at least MIN_HISTORY of data.
+MIN_HISTORY = pd.Timedelta(days=14)
+
 RANDOM_STATE = 42
 
 # a user churns when they reach this page (always their last event)
@@ -178,7 +183,84 @@ def make_features(df, cutoff):
     return X.fillna(0).astype("float64").sort_index()
 
 
-def build_dataset(df, cutoff, horizon=HORIZON):
+def make_rate_features(df, cutoff):
+    """
+    Rate features, one row per user, computed only from events before the cutoff.
+
+    Activity features are rates per day over the whole history of the user
+    before the cutoff, from their first event in the data. Unlike counts,
+    rates do not grow with the amount of history, so one model can learn from
+    early cutoffs (2 weeks of data) and predict the test (50 days of data).
+
+    Parameters
+    ----------
+    df : pandas.DataFrame
+        Event log with the columns in COLUMNS (train or test).
+    cutoff : pandas.Timestamp
+        Only events with time < cutoff are used.
+
+    Returns
+    -------
+    X : pandas.DataFrame of floats, indexed by userId and sorted by userId
+        One row per user with at least one event before the cutoff:
+        - history_days, days_since_last_event, is_paid (profile)
+        - events_per_day, sessions_per_day, active_days_share, events_per_session (activity)
+        - <page>_per_day for every page in PAGES, e.g. thumbs_down_per_day (activity)
+    """
+    # never use events after the cutoff
+    df = df[df["time"] < cutoff]
+
+    # with less than MIN_HISTORY of data the rates would be too noisy, and the
+    # capped features below would not have the same range as in test
+    if cutoff - MIN_HISTORY < DATA_START:
+        raise ValueError(
+            f"cutoff {cutoff.date()} too early: less than {MIN_HISTORY.days} days of data "
+            f"before it (data start on {DATA_START.date()})"
+        )
+
+    by_user = df.groupby("userId")
+
+    # days between the first event of each user and the cutoff (at least 1, so
+    # that users who arrive just before the cutoff do not get huge rates)
+    history = ((cutoff - by_user["time"].min()).dt.total_seconds() / 86400).clip(lower=1)
+
+    # profile, from the last event of each user before the cutoff.
+    # history_days and days_since_last_event are capped at MIN_HISTORY: larger
+    # values only exist at the later cutoffs, never at the first training snapshots.
+    last_event = df.loc[by_user["time"].idxmax()].set_index("userId")
+    days_since_last_event = (cutoff - last_event["time"]).dt.total_seconds() / 86400
+    X = pd.DataFrame({
+        "history_days": history.clip(upper=MIN_HISTORY.days),
+        "days_since_last_event": days_since_last_event.clip(upper=MIN_HISTORY.days),
+        "is_paid": (last_event["level"] == "paid").astype(int),
+    })
+
+    # activity over the whole history, per day
+    n_events = by_user.size()
+    n_sessions = by_user["sessionId"].nunique()
+    n_active_days = df["time"].dt.floor("D").groupby(df["userId"]).nunique()
+    X["events_per_day"] = n_events / history
+    X["sessions_per_day"] = n_sessions / history
+    X["active_days_share"] = (n_active_days / history).clip(upper=1)
+    X["events_per_session"] = n_events / n_sessions
+
+    # visits per day to each page
+    page_counts = (
+        df[df["page"].isin(PAGES)]
+        .groupby(["userId", "page"]).size()
+        .unstack(fill_value=0)
+        .reindex(columns=PAGES, fill_value=0)
+    )
+    page_rates = page_counts.div(history, axis=0)
+    page_rates.columns = [page.lower().replace(" ", "_") + "_per_day" for page in PAGES]
+    X = X.join(page_rates)
+
+    # users who never visited a page: 0, not NaN.
+    # float64 numpy columns are what scikit-learn expects.
+    return X.fillna(0).astype("float64").sort_index()
+
+
+def build_dataset(df, cutoff, horizon=HORIZON, features=make_features):
     """
     Features and labels for the users that can still churn at the cutoff.
 
@@ -190,14 +272,17 @@ def build_dataset(df, cutoff, horizon=HORIZON):
         TRAIN_CUTOFF for the training set, VAL_CUTOFF for the validation set.
     horizon : pandas.Timedelta, default HORIZON
         Length of the period after the cutoff.
+    features : function, default make_features
+        Function that computes the features, called as features(df, cutoff):
+        make_features (counts in the last FEATURE_WINDOW) or make_rate_features.
 
     Returns
     -------
     X : pandas.DataFrame
-        Features (see make_features), one row per user.
+        Features, one row per user.
     y : pandas.Series
         Labels (see make_labels), same users in the same order as X.
     """
     y = make_labels(df, cutoff, horizon)
-    X = make_features(df, cutoff).loc[y.index]
+    X = features(df, cutoff).loc[y.index]
     return X, y
