@@ -70,8 +70,7 @@ def snapshot_cutoffs(last_cutoff, n_snapshots=N_SNAPSHOTS):
 
 # train: the label period of the last snapshot ends at VAL_CUTOFF
 TRAIN_CUTOFFS = snapshot_cutoffs(TRAIN_CUTOFF)  # 15, 19, 23, 27, 31 Oct
-# final model for the test: the same snapshots one HORIZON later
-FINAL_CUTOFFS = snapshot_cutoffs(VAL_CUTOFF)    # 25, 29 Oct, 2, 6, 10 Nov
+# final model for the test: FINAL_CUTOFFS, defined after cv_train_cutoffs below
 
 # Cross-validation (cv_folds): one validation cutoff has about 670 churners, so
 # its balanced accuracy moves by about 0.01 by chance. CV validates at three
@@ -400,6 +399,12 @@ def cv_train_cutoffs(val_cutoff):
     last_cutoff = val_cutoff - HORIZON
     n_snapshots = (last_cutoff - MIN_HISTORY - DATA_START) // SNAPSHOT_STEP + 1
     return snapshot_cutoffs(last_cutoff, n_snapshots)
+
+
+# Final model for the test: trained like a CV fold that validates at DATA_END,
+# on every snapshot whose label period ends by DATA_END. Boosted trees lose
+# accuracy with fewer snapshots, and older snapshots help as much as recent ones.
+FINAL_CUTOFFS = cv_train_cutoffs(DATA_END)  # 17, 21, 25, 29 Oct, 2, 6, 10 Nov
 
 
 def build_cv_dataset(df, features=make_rate_features, horizon=HORIZON):
