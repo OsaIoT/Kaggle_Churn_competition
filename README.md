@@ -8,7 +8,7 @@ data/*.parquet ──► utils.py ──► X, y ──► notebook: model ─�
                    features)                                make_submission)
 ```
 
-Validation is in time, like the real task: features use only the events before a cutoff, the label is a cancellation in the 10 days after it.
+Validation is in time, like the real task: features use only the events before a cutoff, the label is a cancellation in the 10 days after it. At every cutoff we keep the users seen before it, not cancelled before it and with at least one event in the label period: the test users seem to be chosen this way (see the Kaggle check in `01_baseline`).
 
 The first notebooks train on one cutoff (31 Oct) with `make_features`, counts in the last 30 days. From the second part of `02_logistic` on, training stacks 5 snapshots of the users at cutoffs 4 days apart, to have more churners to learn from, and `make_rate_features` turns the whole history before each cutoff into rates per day, so that snapshots with 2 weeks of history and the test with 50 days can share one model.
 
