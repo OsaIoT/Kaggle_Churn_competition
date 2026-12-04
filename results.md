@@ -1,8 +1,11 @@
 # Results
 
-Una riga per esperimento. Validation: balanced accuracy sul validation set (cutoff 10 Nov, horizon 10 giorni). Kaggle: score pubblico.
+Una riga per esperimento. Validation: balanced accuracy e AUC sul validation set (cutoff 10 Nov, horizon 10 giorni). Kaggle: score pubblico.
 
-| Data | Notebook | Autore | Feature | Modello | Balanced acc. validation | Kaggle pubblico |
-|---|---|---|---|---|---|---|
-| 2026-12-01 | 01_baseline | OsaIoT | nessuna | sempre 0 | 0.500 | |
-| 2026-12-01 | 01_baseline | OsaIoT | n_thumbs_down | regola: più di 5 Thumbs Down in 30 giorni | 0.653 | |
+Dal 2026-12-04 la validation tiene solo gli utenti con almeno un evento nel periodo di label, come il test (vedi il Kaggle check in `01_baseline`). Le righe segnate (v1) usano tutti gli utenti e non sono confrontabili con le altre.
+
+| Data | Notebook | Autore | Feature | Modello | Balanced acc. validation | AUC validation | Kaggle pubblico |
+|---|---|---|---|---|---|---|---|
+| 2026-12-01 | 01_baseline | OsaIoT | nessuna | sempre 0 | 0.500 | – | |
+| 2026-12-01 | 01_baseline | OsaIoT | n_thumbs_down | regola: più di 5 Thumbs Down in 30 giorni (v1) | 0.653 | – | 0.604 |
+| 2026-12-04 | 01_baseline | OsaIoT | n_thumbs_down | regola: più di 5 Thumbs Down in 30 giorni | 0.616 | – | 0.604 (stessa submission) |
