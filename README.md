@@ -10,11 +10,14 @@ data/*.parquet ──► utils.py ──► X, y ──► notebook: model ─�
 
 Validation is in time, like the real task: features use only the events before a cutoff, the label is a cancellation in the 10 days after it.
 
-| Set | Features from | Label |
+The first notebooks train on one cutoff (31 Oct) with `make_features`, counts in the last 30 days. From the second part of `02_logistic` on, training stacks 5 snapshots of the users at cutoffs 4 days apart, to have more churners to learn from, and `make_rate_features` turns the whole history before each cutoff into rates per day, so that snapshots with 2 weeks of history and the test with 50 days can share one model.
+
+| Set | Cutoffs (`utils.py`) | Label |
 |---|---|---|
-| train | events before 31 Oct | cancels 31 Oct – 10 Nov |
-| validation | events before 10 Nov | cancels 10 – 20 Nov |
-| test | events before 20 Nov | hidden (after 20 Nov) |
+| train | 15, 19, 23, 27, 31 Oct (`TRAIN_CUTOFFS`) | cancels in the 10 days after each cutoff, by 10 Nov |
+| validation | 10 Nov (`VAL_CUTOFF`) | cancels 10 – 20 Nov |
+| final model | 25, 29 Oct, 2, 6, 10 Nov (`FINAL_CUTOFFS`) | cancels in the 10 days after each cutoff, by 20 Nov |
+| test | 20 Nov (`TEST_CUTOFF`) | hidden (after 20 Nov) |
 
 Every experiment notebook follows the same steps: build the data with `utils.py`, train a model, score it with `validate`, submit with `make_submission`, add a row to `results.md`. Shared code is never copied into a notebook.
 
@@ -22,7 +25,7 @@ Every experiment notebook follows the same steps: build the data with `utils.py`
 
 | File | What it does |
 |---|---|
-| `utils.py` | Constants (cutoffs, horizon, seed), data loading, labels, base features |
+| `utils.py` | Constants (cutoffs, snapshots, horizon, seed), data loading, labels, features (counts and rates per day), stacked datasets |
 | `evaluation.py` | Balanced accuracy, threshold choice, `validate`, `make_submission` |
 | `00_eda.ipynb` | Data exploration |
 | `01_baseline.ipynb` | Always-0 and hand-written rule: the scores to beat, first submission |
