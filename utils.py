@@ -6,7 +6,12 @@ same cutoffs, the same target and the same features. Never redefine
 these constants or copy these functions inside a notebook: change them
 here and tell the other person.
 """
+import numpy as np
 import pandas as pd
+from sklearn.base import clone
+from sklearn.metrics import balanced_accuracy_score, roc_auc_score
+
+from evaluation import best_threshold
 
 # ---------------------------------------------------------------------
 # Constants
@@ -477,3 +482,141 @@ def cv_folds(index, n_user_folds=N_USER_FOLDS, val_cutoffs=CV_CUTOFFS,
         val_time = cutoffs == val_cutoff
         for k in range(n_user_folds):
             yield val_cutoff, k, train_time & (user_group != k), val_time & (user_group == k)
+
+
+# ---------------------------------------------------------------------
+# Cross-validated scores
+# ---------------------------------------------------------------------
+def cv_scores(oof, y, threshold=0.5, t_tuned=None):
+    """
+    AUC and balanced accuracy of out-of-fold predictions, at each validation cutoff.
+
+    Parameters
+    ----------
+    oof : pandas.Series
+        Out-of-fold churn probabilities, indexed by (cutoff, userId), e.g. from
+        cross_validate or the average of two models.
+    y : pandas.Series
+        Labels, indexed by (cutoff, userId); only the rows of oof are used.
+    threshold : float, default 0.5
+        Threshold of the column "ba". With class_weight="balanced" the best
+        threshold is close to 0.5.
+    t_tuned : float, optional
+        Threshold of the column "ba_tuned". By default the one that maximizes
+        the balanced accuracy of all the out-of-fold predictions together.
+
+    Returns
+    -------
+    scores : pandas.DataFrame
+        One row per validation cutoff, then "mean" and "std" over the cutoffs.
+        Columns auc, ba (at threshold) and ba_tuned (at t_tuned).
+    t_tuned : float
+    """
+    y_oof = y.loc[oof.index].to_numpy()
+    p = oof.to_numpy()
+    if t_tuned is None:
+        t_tuned, _ = best_threshold(y_oof, p)
+    cutoffs = oof.index.get_level_values("cutoff")
+    rows = {}
+    for val_cutoff in cutoffs.unique().sort_values():
+        mask = np.asarray(cutoffs == val_cutoff)
+        rows[val_cutoff.strftime("%d %b")] = {
+            "auc": roc_auc_score(y_oof[mask], p[mask]),
+            "ba": balanced_accuracy_score(y_oof[mask], p[mask] >= threshold),
+            "ba_tuned": balanced_accuracy_score(y_oof[mask], p[mask] >= t_tuned),
+        }
+    scores = pd.DataFrame(rows).T
+    return pd.concat([scores, scores.agg(["mean", "std"])]), float(t_tuned)
+
+
+def cross_validate(model, X, y, threshold=0.5, **fold_args):
+    """
+    Cross-validate a model on the folds of cv_folds.
+
+    For each validation cutoff and each group of users, a copy of the model is
+    trained on the snapshots of the other users whose labels end by the cutoff,
+    and predicts the users of the group at the cutoff.
+
+    Parameters
+    ----------
+    model : sklearn estimator
+        Unfitted classifier with a predict_proba method.
+    X, y : pandas.DataFrame, pandas.Series
+        From build_cv_dataset (plus any extra feature columns), indexed by (cutoff, userId).
+    threshold : float, default 0.5
+        Threshold of the column "ba" of the scores.
+    **fold_args
+        Passed to cv_folds (val_cutoffs, train_cutoffs, n_user_folds).
+
+    Returns
+    -------
+    scores : pandas.DataFrame
+        As in cv_scores.
+    oof : pandas.Series
+        Out-of-fold churn probability of every validation row, indexed by (cutoff, userId).
+    t_tuned : float
+        Threshold that maximizes the balanced accuracy of all the out-of-fold predictions.
+    """
+    parts = []
+    for _, _, train_rows, val_rows in cv_folds(X.index, **fold_args):
+        fitted = clone(model).fit(X[train_rows], y[train_rows])
+        parts.append(pd.Series(fitted.predict_proba(X[val_rows])[:, 1], index=X.index[val_rows]))
+    oof = pd.concat(parts).sort_index()
+    scores, t_tuned = cv_scores(oof, y, threshold)
+    return scores, oof, t_tuned
+
+
+def compare_cv(oof_a, oof_b, y, t_a=0.5, t_b=0.5, n_boot=200, seed=RANDOM_STATE):
+    """
+    Is model b better than model a? Paired bootstrap over the users.
+
+    The users are drawn with replacement, with all their rows, and the change
+    in the mean over the cutoffs of AUC and balanced accuracy is recomputed
+    each time. Both predictions must be on the same rows (same folds).
+
+    Parameters
+    ----------
+    oof_a, oof_b : pandas.Series
+        Out-of-fold probabilities of the two models, same index.
+    y : pandas.Series
+        Labels, indexed by (cutoff, userId).
+    t_a, t_b : float, default 0.5
+        Threshold of each model for the balanced accuracy.
+    n_boot : int, default 200
+        Number of bootstrap draws.
+    seed : int, default RANDOM_STATE
+
+    Returns
+    -------
+    result : dict
+        d_auc and d_ba (b - a) with their 5% and 95% bootstrap quantiles, and a
+        verdict: "better" if a 5% quantile is above 0 and no 95% quantile is
+        below 0, "worse" if a 95% quantile is below 0, "inconclusive" otherwise.
+    """
+    if not oof_a.index.equals(oof_b.index):
+        raise ValueError("oof_a and oof_b must have the same rows")
+    codes, uniques = pd.factorize(oof_a.index.get_level_values("userId"))
+    cutoffs = np.asarray(oof_a.index.get_level_values("cutoff"))
+    p_a, p_b, t = oof_a.to_numpy(), oof_b.to_numpy(), y.loc[oof_a.index].to_numpy()
+
+    def mean_scores(p, threshold, weight):
+        auc, ba = [], []
+        for val_cutoff in np.unique(cutoffs):
+            m = cutoffs == val_cutoff
+            w = None if weight is None else weight[m]
+            auc.append(roc_auc_score(t[m], p[m], sample_weight=w))
+            ba.append(balanced_accuracy_score(t[m], p[m] >= threshold, sample_weight=w))
+        return np.mean(auc), np.mean(ba)
+
+    def delta(weight=None):
+        (auc_a, ba_a), (auc_b, ba_b) = mean_scores(p_a, t_a, weight), mean_scores(p_b, t_b, weight)
+        return auc_b - auc_a, ba_b - ba_a
+
+    rng = np.random.default_rng(seed)
+    d_auc, d_ba = delta()
+    boot = np.array([delta(np.bincount(rng.integers(0, len(uniques), len(uniques)), minlength=len(uniques))[codes])
+                     for _ in range(n_boot)])
+    lo, hi = np.quantile(boot, 0.05, axis=0), np.quantile(boot, 0.95, axis=0)
+    verdict = "worse" if (hi < 0).any() else "better" if (lo > 0).any() else "inconclusive"
+    values = {"d_auc": d_auc, "d_auc_5%": lo[0], "d_auc_95%": hi[0], "d_ba": d_ba, "d_ba_5%": lo[1], "d_ba_95%": hi[1]}
+    return {**{key: round(float(value), 4) for key, value in values.items()}, "verdict": verdict}
