@@ -41,41 +41,44 @@ assert TRAIN_CUTOFF - FEATURE_WINDOW >= DATA_START, "FEATURE_WINDOW starts befor
 # different amounts of history. Every cutoff needs at least MIN_HISTORY of data.
 MIN_HISTORY = pd.Timedelta(days=14)
 
-# Training snapshots: the same users seen at N_SNAPSHOTS cutoffs, SNAPSHOT_STEP
-# apart, stacked one below the other. More snapshots, more churners to learn from.
-N_SNAPSHOTS = 5
+# Training snapshots: the same users seen at cutoffs SNAPSHOT_STEP apart, stacked
+# one below the other. More snapshots, more churners to learn from.
 SNAPSHOT_STEP = pd.Timedelta(days=4)
 
 
-def snapshot_cutoffs(last_cutoff, n_snapshots=N_SNAPSHOTS):
+def cv_train_cutoffs(val_cutoff):
     """
-    Cutoffs of the training snapshots, from the oldest to last_cutoff.
+    Cutoffs of the training snapshots of a model validated at val_cutoff.
 
-    To validate at a cutoff c, train on snapshot_cutoffs(c - HORIZON): the
-    label period of the last snapshot then ends exactly at c.
+    Every cutoff SNAPSHOT_STEP apart whose label period ends by val_cutoff,
+    going back from val_cutoff - HORIZON as long as the cutoff has at least
+    MIN_HISTORY of data before it: 3, 4 and 5 snapshots for the three
+    CV_CUTOFFS, TRAIN_CUTOFFS for VAL_CUTOFF, FINAL_CUTOFFS for DATA_END.
 
     Parameters
     ----------
-    last_cutoff : pandas.Timestamp
-        Cutoff of the most recent snapshot.
-    n_snapshots : int, default N_SNAPSHOTS
-        Number of snapshots, SNAPSHOT_STEP apart.
+    val_cutoff : pandas.Timestamp
+        Validation cutoff of the model (DATA_END for the final model).
 
     Returns
     -------
     cutoffs : list of pandas.Timestamp, sorted from the oldest
     """
-    cutoffs = [last_cutoff - k * SNAPSHOT_STEP for k in reversed(range(n_snapshots))]
-    if cutoffs[0] - MIN_HISTORY < DATA_START:
-        raise ValueError(
-            f"first snapshot {cutoffs[0].date()} has less than {MIN_HISTORY.days} days of data before it"
-        )
-    return cutoffs
+    cutoffs = []
+    cutoff = val_cutoff - HORIZON  # the label period of this snapshot ends at val_cutoff
+    while cutoff - MIN_HISTORY >= DATA_START:
+        cutoffs.append(cutoff)
+        cutoff -= SNAPSHOT_STEP
+    return sorted(cutoffs)
 
 
 # train: the label period of the last snapshot ends at VAL_CUTOFF
-TRAIN_CUTOFFS = snapshot_cutoffs(TRAIN_CUTOFF)  # 15, 19, 23, 27, 31 Oct
-# final model for the test: FINAL_CUTOFFS, defined after cv_train_cutoffs below
+TRAIN_CUTOFFS = cv_train_cutoffs(VAL_CUTOFF)  # 15, 19, 23, 27, 31 Oct
+
+# Final model for the test: trained like a CV fold that validates at DATA_END,
+# on every snapshot whose label period ends by DATA_END. Boosted trees lose
+# accuracy with fewer snapshots, and older snapshots help as much as recent ones.
+FINAL_CUTOFFS = cv_train_cutoffs(DATA_END)  # 17, 21, 25, 29 Oct, 2, 6, 10 Nov
 
 # Cross-validation (cv_folds): one validation cutoff has about 670 churners, so
 # its balanced accuracy moves by about 0.01 by chance. CV validates at three
@@ -104,6 +107,11 @@ COLUMNS = ["userId", "time", "page", "sessionId", "level", "registration"]
 # ---------------------------------------------------------------------
 # Functions
 # ---------------------------------------------------------------------
+def page_name(page):
+    """Column-friendly name of a page, e.g. "Thumbs Down" -> "thumbs_down"."""
+    return page.lower().replace(" ", "_")
+
+
 def load_data(columns=COLUMNS):
     """
     Load the train and test event logs.
@@ -124,13 +132,13 @@ def load_data(columns=COLUMNS):
     return train, test
 
 
-def make_labels(df, cutoff, horizon=HORIZON, only_active=True):
+def make_labels(df, cutoff, only_active=True):
     """
     Churn label of the users that look like the test users at the cutoff.
 
     A user is kept if they have at least one event before the cutoff, have
     not cancelled before it and, with only_active, have at least one event
-    in the label period [cutoff, cutoff + horizon). The test users seem to be
+    in the label period [cutoff, cutoff + HORIZON). The test users seem to be
     chosen this way: on Kaggle the Thumbs Down rule of 01_baseline scores
     0.604, about its score on these users (0.62) and far from its score on
     all the users (0.65). The label is 1 if the user reaches CHURN_PAGE in
@@ -142,8 +150,6 @@ def make_labels(df, cutoff, horizon=HORIZON, only_active=True):
         Event log with the columns userId, time and page (the train set).
     cutoff : pandas.Timestamp
         End of the observed period.
-    horizon : pandas.Timedelta, default HORIZON
-        Length of the period after the cutoff.
     only_active : bool, default True
         Keep only the users with an event in the label period, like the test.
         False keeps every user that can still churn (the first validation,
@@ -155,9 +161,9 @@ def make_labels(df, cutoff, horizon=HORIZON, only_active=True):
     """
     # the label period must lie inside the data: otherwise the cancellations
     # after DATA_END are missing and those churners would get label 0
-    if cutoff + horizon > DATA_END:
+    if cutoff + HORIZON > DATA_END:
         raise ValueError(
-            f"label period {cutoff.date()} + {horizon.days} days ends after the data ({DATA_END.date()})"
+            f"label period {cutoff.date()} + {HORIZON.days} days ends after the data ({DATA_END.date()})"
         )
 
     # users seen before the cutoff, minus those who have already cancelled
@@ -167,7 +173,7 @@ def make_labels(df, cutoff, horizon=HORIZON, only_active=True):
     users = users.difference(cancelled_before)  # also sorts the users
 
     # events in the label period, after the cutoff
-    after = df[(df["time"] >= cutoff) & (df["time"] < cutoff + horizon)]
+    after = df[(df["time"] >= cutoff) & (df["time"] < cutoff + HORIZON)]
 
     # like the test users, keep only those who come back in the label period
     if only_active:
@@ -237,7 +243,7 @@ def make_features(df, cutoff):
         .unstack(fill_value=0)
         .reindex(columns=PAGES, fill_value=0)
     )
-    page_counts.columns = ["n_" + page.lower().replace(" ", "_") for page in PAGES]
+    page_counts.columns = ["n_" + page_name(page) for page in PAGES]
     X = X.join(page_counts)
 
     # users with no event in the window did nothing: 0, not NaN.
@@ -314,7 +320,7 @@ def make_rate_features(df, cutoff):
         .reindex(columns=PAGES, fill_value=0)
     )
     page_rates = page_counts.div(history, axis=0)
-    page_rates.columns = [page.lower().replace(" ", "_") + "_per_day" for page in PAGES]
+    page_rates.columns = [page_name(page) + "_per_day" for page in PAGES]
     X = X.join(page_rates)
 
     # users who never visited a page: 0, not NaN.
@@ -322,7 +328,7 @@ def make_rate_features(df, cutoff):
     return X.fillna(0).astype("float64").sort_index()
 
 
-def build_dataset(df, cutoff, horizon=HORIZON, features=make_features):
+def build_dataset(df, cutoff, features=make_features):
     """
     Features and labels for the users that can still churn at the cutoff.
 
@@ -332,8 +338,6 @@ def build_dataset(df, cutoff, horizon=HORIZON, features=make_features):
         Event log with the columns in COLUMNS (the train set).
     cutoff : pandas.Timestamp
         TRAIN_CUTOFF for the training set, VAL_CUTOFF for the validation set.
-    horizon : pandas.Timedelta, default HORIZON
-        Length of the period after the cutoff.
     features : function, default make_features
         Function that computes the features, called as features(df, cutoff):
         make_features (counts in the last FEATURE_WINDOW) or make_rate_features.
@@ -345,17 +349,17 @@ def build_dataset(df, cutoff, horizon=HORIZON, features=make_features):
     y : pandas.Series
         Labels (see make_labels), same users in the same order as X.
     """
-    y = make_labels(df, cutoff, horizon)
+    y = make_labels(df, cutoff)
     X = features(df, cutoff).loc[y.index]
     return X, y
 
 
-def build_stacked_dataset(df, cutoffs, horizon=HORIZON, features=make_rate_features):
+def build_stacked_dataset(df, cutoffs, features=make_rate_features):
     """
     Features and labels at several cutoffs (snapshots), stacked one below the other.
 
-    Each snapshot is build_dataset(df, cutoff, horizon, features), so a user
-    appears once for every cutoff at which they can still churn.
+    Each snapshot is build_dataset(df, cutoff, features), so a user appears
+    once for every cutoff at which they can still churn.
 
     Parameters
     ----------
@@ -363,8 +367,6 @@ def build_stacked_dataset(df, cutoffs, horizon=HORIZON, features=make_rate_featu
         Event log with the columns in COLUMNS (the train set).
     cutoffs : list of pandas.Timestamp
         TRAIN_CUTOFFS for the training set, FINAL_CUTOFFS for the final model.
-    horizon : pandas.Timedelta, default HORIZON
-        Length of the period after each cutoff.
     features : function, default make_rate_features
         Function that computes the features, called as features(df, cutoff).
 
@@ -375,7 +377,7 @@ def build_stacked_dataset(df, cutoffs, horizon=HORIZON, features=make_rate_featu
     y : pandas.Series
         Labels, same rows in the same order as X.
     """
-    snapshots = [build_dataset(df, cutoff, horizon, features) for cutoff in cutoffs]
+    snapshots = [build_dataset(df, cutoff, features) for cutoff in cutoffs]
     X = pd.concat([X for X, _ in snapshots], keys=cutoffs, names=["cutoff", "userId"])
     y = pd.concat([y for _, y in snapshots], keys=cutoffs, names=["cutoff", "userId"])
     return X, y
@@ -384,35 +386,7 @@ def build_stacked_dataset(df, cutoffs, horizon=HORIZON, features=make_rate_featu
 # ---------------------------------------------------------------------
 # Time-based cross-validation
 # ---------------------------------------------------------------------
-def cv_train_cutoffs(val_cutoff):
-    """
-    Training snapshots of the cross-validation fold that validates at val_cutoff.
-
-    All the cutoffs SNAPSHOT_STEP apart whose label period ends by val_cutoff
-    and that have at least MIN_HISTORY of data before them: 3, 4 and 5
-    snapshots for the three CV_CUTOFFS, TRAIN_CUTOFFS for VAL_CUTOFF.
-
-    Parameters
-    ----------
-    val_cutoff : pandas.Timestamp
-        Validation cutoff of the fold.
-
-    Returns
-    -------
-    cutoffs : list of pandas.Timestamp, sorted from the oldest
-    """
-    last_cutoff = val_cutoff - HORIZON
-    n_snapshots = (last_cutoff - MIN_HISTORY - DATA_START) // SNAPSHOT_STEP + 1
-    return snapshot_cutoffs(last_cutoff, n_snapshots)
-
-
-# Final model for the test: trained like a CV fold that validates at DATA_END,
-# on every snapshot whose label period ends by DATA_END. Boosted trees lose
-# accuracy with fewer snapshots, and older snapshots help as much as recent ones.
-FINAL_CUTOFFS = cv_train_cutoffs(DATA_END)  # 17, 21, 25, 29 Oct, 2, 6, 10 Nov
-
-
-def build_cv_dataset(df, features=make_rate_features, horizon=HORIZON):
+def build_cv_dataset(df, features=make_rate_features):
     """
     Features and labels at every cutoff that the cross-validation needs, stacked.
 
@@ -425,41 +399,34 @@ def build_cv_dataset(df, features=make_rate_features, horizon=HORIZON):
         Event log with the columns in COLUMNS (the train set).
     features : function, default make_rate_features
         Function that computes the features, called as features(df, cutoff).
-    horizon : pandas.Timedelta, default HORIZON
-        Length of the period after each cutoff.
 
     Returns
     -------
     X, y : as in build_stacked_dataset, indexed by (cutoff, userId)
     """
     cutoffs = {cutoff for val_cutoff in CV_CUTOFFS for cutoff in cv_train_cutoffs(val_cutoff)}
-    return build_stacked_dataset(df, sorted(cutoffs | set(CV_CUTOFFS)), horizon, features)
+    return build_stacked_dataset(df, sorted(cutoffs | set(CV_CUTOFFS)), features)
 
 
-def cv_folds(index, n_user_folds=N_USER_FOLDS, val_cutoffs=CV_CUTOFFS,
-             train_cutoffs=cv_train_cutoffs, seed=RANDOM_STATE):
+def cv_folds(index, val_cutoffs=CV_CUTOFFS, train_cutoffs=cv_train_cutoffs):
     """
     Rows of every fold of the time-based cross-validation.
 
-    The users are split at random into n_user_folds groups, the same at every
-    cutoff. For each validation cutoff v and each group k, the fold trains on
-    the snapshots at train_cutoffs(v) of the users outside group k, and
-    validates on the users of group k at v. So every user is validated once at
-    each cutoff, by a model that never saw them, like the test users.
+    The users are split at random into N_USER_FOLDS groups (seed RANDOM_STATE),
+    the same at every cutoff. For each validation cutoff v and each group k, the
+    fold trains on the snapshots at train_cutoffs(v) of the users outside group
+    k, and validates on the users of group k at v. So every user is validated
+    once at each cutoff, by a model that never saw them, like the test users.
 
     Parameters
     ----------
     index : pandas.MultiIndex
         Index (cutoff, userId) of the X of build_cv_dataset.
-    n_user_folds : int, default N_USER_FOLDS
-        Number of groups of users.
     val_cutoffs : list of pandas.Timestamp, default CV_CUTOFFS
         Validation cutoffs; the index must contain them and their training cutoffs.
     train_cutoffs : function, default cv_train_cutoffs
         Training cutoffs of the fold that validates at v, called as train_cutoffs(v).
         Their label periods must end by v.
-    seed : int, default RANDOM_STATE
-        Seed of the random split of the users.
 
     Yields
     ------
@@ -473,21 +440,21 @@ def cv_folds(index, n_user_folds=N_USER_FOLDS, val_cutoffs=CV_CUTOFFS,
     users = index.get_level_values("userId")
 
     # sorting first makes the split depend only on the seed, not on the row order
-    shuffled = pd.Series(users.unique()).sort_values().sample(frac=1, random_state=seed)
-    group = pd.Series(range(len(shuffled)), index=shuffled.to_numpy()) % n_user_folds
+    shuffled = pd.Series(users.unique()).sort_values().sample(frac=1, random_state=RANDOM_STATE)
+    group = pd.Series(range(len(shuffled)), index=shuffled.to_numpy()) % N_USER_FOLDS
     user_group = group.reindex(users).to_numpy()
 
     for val_cutoff in val_cutoffs:
         train_time = cutoffs.isin(train_cutoffs(val_cutoff))
         val_time = cutoffs == val_cutoff
-        for k in range(n_user_folds):
+        for k in range(N_USER_FOLDS):
             yield val_cutoff, k, train_time & (user_group != k), val_time & (user_group == k)
 
 
 # ---------------------------------------------------------------------
 # Cross-validated scores
 # ---------------------------------------------------------------------
-def cv_scores(oof, y, threshold=0.5, t_tuned=None):
+def cv_scores(oof, y, threshold=0.5):
     """
     AUC and balanced accuracy of out-of-fold predictions, at each validation cutoff.
 
@@ -501,9 +468,6 @@ def cv_scores(oof, y, threshold=0.5, t_tuned=None):
     threshold : float, default 0.5
         Threshold of the column "ba". With class_weight="balanced" the best
         threshold is close to 0.5.
-    t_tuned : float, optional
-        Threshold of the column "ba_tuned". By default the one that maximizes
-        the balanced accuracy of all the out-of-fold predictions together.
 
     Returns
     -------
@@ -511,11 +475,12 @@ def cv_scores(oof, y, threshold=0.5, t_tuned=None):
         One row per validation cutoff, then "mean" and "std" over the cutoffs.
         Columns auc, ba (at threshold) and ba_tuned (at t_tuned).
     t_tuned : float
+        Threshold that maximizes the balanced accuracy of all the out-of-fold
+        predictions together (only a check: it is chosen on the same predictions).
     """
     y_oof = y.loc[oof.index].to_numpy()
     p = oof.to_numpy()
-    if t_tuned is None:
-        t_tuned, _ = best_threshold(y_oof, p)
+    t_tuned, _ = best_threshold(y_oof, p)
     cutoffs = oof.index.get_level_values("cutoff")
     rows = {}
     for val_cutoff in cutoffs.unique().sort_values():
@@ -546,7 +511,7 @@ def cross_validate(model, X, y, threshold=0.5, **fold_args):
     threshold : float, default 0.5
         Threshold of the column "ba" of the scores.
     **fold_args
-        Passed to cv_folds (val_cutoffs, train_cutoffs, n_user_folds).
+        Passed to cv_folds (val_cutoffs, train_cutoffs).
 
     Returns
     -------
@@ -566,25 +531,23 @@ def cross_validate(model, X, y, threshold=0.5, **fold_args):
     return scores, oof, t_tuned
 
 
-def compare_cv(oof_a, oof_b, y, t_a=0.5, t_b=0.5, n_boot=200, seed=RANDOM_STATE):
+def compare_cv(oof_a, oof_b, y, n_boot=200):
     """
     Is model b better than model a? Paired bootstrap over the users.
 
-    The users are drawn with replacement, with all their rows, and the change
-    in the mean over the cutoffs of AUC and balanced accuracy is recomputed
-    each time. Both predictions must be on the same rows (same folds).
+    The change from a to b of the AUC and of the balanced accuracy at 0.5
+    (each the mean over the validation cutoffs) is computed on all the users,
+    then again on n_boot samples of users drawn with replacement, each user
+    with all their rows. Both predictions must be on the same rows (same folds).
 
     Parameters
     ----------
     oof_a, oof_b : pandas.Series
-        Out-of-fold probabilities of the two models, same index.
+        Out-of-fold probabilities of the two models, same index (cutoff, userId).
     y : pandas.Series
         Labels, indexed by (cutoff, userId).
-    t_a, t_b : float, default 0.5
-        Threshold of each model for the balanced accuracy.
     n_boot : int, default 200
-        Number of bootstrap draws.
-    seed : int, default RANDOM_STATE
+        Number of bootstrap samples (seed RANDOM_STATE).
 
     Returns
     -------
@@ -595,28 +558,45 @@ def compare_cv(oof_a, oof_b, y, t_a=0.5, t_b=0.5, n_boot=200, seed=RANDOM_STATE)
     """
     if not oof_a.index.equals(oof_b.index):
         raise ValueError("oof_a and oof_b must have the same rows")
-    codes, uniques = pd.factorize(oof_a.index.get_level_values("userId"))
+    labels = y.loc[oof_a.index].to_numpy()
+    p_a, p_b = oof_a.to_numpy(), oof_b.to_numpy()
     cutoffs = np.asarray(oof_a.index.get_level_values("cutoff"))
-    p_a, p_b, t = oof_a.to_numpy(), oof_b.to_numpy(), y.loc[oof_a.index].to_numpy()
+    # the user of each row as a number 0, 1, 2, ...: the bootstrap draws users, not rows
+    user_codes, users = pd.factorize(oof_a.index.get_level_values("userId"))
 
-    def mean_scores(p, threshold, weight):
+    def mean_scores(p, weight):
+        """AUC and balanced accuracy at 0.5, mean over the cutoffs, each row counted weight times."""
         auc, ba = [], []
         for val_cutoff in np.unique(cutoffs):
-            m = cutoffs == val_cutoff
-            w = None if weight is None else weight[m]
-            auc.append(roc_auc_score(t[m], p[m], sample_weight=w))
-            ba.append(balanced_accuracy_score(t[m], p[m] >= threshold, sample_weight=w))
-        return np.mean(auc), np.mean(ba)
+            rows = cutoffs == val_cutoff
+            w = None if weight is None else weight[rows]
+            auc.append(roc_auc_score(labels[rows], p[rows], sample_weight=w))
+            ba.append(balanced_accuracy_score(labels[rows], p[rows] >= 0.5, sample_weight=w))
+        return np.array([np.mean(auc), np.mean(ba)])
 
-    def delta(weight=None):
-        (auc_a, ba_a), (auc_b, ba_b) = mean_scores(p_a, t_a, weight), mean_scores(p_b, t_b, weight)
-        return auc_b - auc_a, ba_b - ba_a
+    def change(weight=None):
+        """Change of (AUC, balanced accuracy) from model a to model b."""
+        return mean_scores(p_b, weight) - mean_scores(p_a, weight)
 
-    rng = np.random.default_rng(seed)
-    d_auc, d_ba = delta()
-    boot = np.array([delta(np.bincount(rng.integers(0, len(uniques), len(uniques)), minlength=len(uniques))[codes])
-                     for _ in range(n_boot)])
-    lo, hi = np.quantile(boot, 0.05, axis=0), np.quantile(boot, 0.95, axis=0)
-    verdict = "worse" if (hi < 0).any() else "better" if (lo > 0).any() else "inconclusive"
-    values = {"d_auc": d_auc, "d_auc_5%": lo[0], "d_auc_95%": hi[0], "d_ba": d_ba, "d_ba_5%": lo[1], "d_ba_95%": hi[1]}
-    return {**{key: round(float(value), 4) for key, value in values.items()}, "verdict": verdict}
+    # each sample draws as many users as there are, with replacement:
+    # a row then counts as many times as its user was drawn
+    rng = np.random.default_rng(RANDOM_STATE)
+    boot = []
+    for _ in range(n_boot):
+        drawn = rng.integers(0, len(users), len(users))
+        times_drawn = np.bincount(drawn, minlength=len(users))
+        boot.append(change(times_drawn[user_codes]))
+    low, high = np.quantile(boot, 0.05, axis=0), np.quantile(boot, 0.95, axis=0)
+
+    if (high < 0).any():
+        verdict = "worse"
+    elif (low > 0).any():
+        verdict = "better"
+    else:
+        verdict = "inconclusive"
+    d_auc, d_ba = change()
+    values = {"d_auc": d_auc, "d_auc_5%": low[0], "d_auc_95%": high[0],
+              "d_ba": d_ba, "d_ba_5%": low[1], "d_ba_95%": high[1]}
+    result = {key: round(float(value), 4) for key, value in values.items()}
+    result["verdict"] = verdict
+    return result

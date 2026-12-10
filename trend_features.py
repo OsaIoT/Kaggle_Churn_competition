@@ -7,12 +7,7 @@ every function only uses the events before the cutoff it is given.
 """
 import pandas as pd
 
-from utils import PAGES
-
-
-def page_name(page):
-    """Column-friendly name of a page, e.g. "Thumbs Down" -> "thumbs_down"."""
-    return page.lower().replace(" ", "_")
+from utils import PAGES, page_name
 
 
 # ---------------------------------------------------------------------
