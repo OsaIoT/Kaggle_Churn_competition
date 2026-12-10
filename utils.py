@@ -11,8 +11,6 @@ import pandas as pd
 from sklearn.base import clone
 from sklearn.metrics import balanced_accuracy_score, roc_auc_score
 
-from evaluation import best_threshold
-
 # ---------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------
@@ -466,21 +464,17 @@ def cv_scores(oof, y, threshold=0.5):
     y : pandas.Series
         Labels, indexed by (cutoff, userId); only the rows of oof are used.
     threshold : float, default 0.5
-        Threshold of the column "ba". With class_weight="balanced" the best
+        Threshold of the balanced accuracy. With class_weight="balanced" the best
         threshold is close to 0.5.
 
     Returns
     -------
     scores : pandas.DataFrame
         One row per validation cutoff, then "mean" and "std" over the cutoffs.
-        Columns auc, ba (at threshold) and ba_tuned (at t_tuned).
-    t_tuned : float
-        Threshold that maximizes the balanced accuracy of all the out-of-fold
-        predictions together (only a check: it is chosen on the same predictions).
+        Columns auc and ba (balanced accuracy at threshold).
     """
     y_oof = y.loc[oof.index].to_numpy()
     p = oof.to_numpy()
-    t_tuned, _ = best_threshold(y_oof, p)
     cutoffs = oof.index.get_level_values("cutoff")
     rows = {}
     for val_cutoff in cutoffs.unique().sort_values():
@@ -488,13 +482,12 @@ def cv_scores(oof, y, threshold=0.5):
         rows[val_cutoff.strftime("%d %b")] = {
             "auc": roc_auc_score(y_oof[mask], p[mask]),
             "ba": balanced_accuracy_score(y_oof[mask], p[mask] >= threshold),
-            "ba_tuned": balanced_accuracy_score(y_oof[mask], p[mask] >= t_tuned),
         }
     scores = pd.DataFrame(rows).T
-    return pd.concat([scores, scores.agg(["mean", "std"])]), float(t_tuned)
+    return pd.concat([scores, scores.agg(["mean", "std"])])
 
 
-def cross_validate(model, X, y, threshold=0.5, **fold_args):
+def cross_validate(model, X, y, **fold_args):
     """
     Cross-validate a model on the folds of cv_folds.
 
@@ -508,95 +501,66 @@ def cross_validate(model, X, y, threshold=0.5, **fold_args):
         Unfitted classifier with a predict_proba method.
     X, y : pandas.DataFrame, pandas.Series
         From build_cv_dataset (plus any extra feature columns), indexed by (cutoff, userId).
-    threshold : float, default 0.5
-        Threshold of the column "ba" of the scores.
     **fold_args
         Passed to cv_folds (val_cutoffs, train_cutoffs).
 
     Returns
     -------
     scores : pandas.DataFrame
-        As in cv_scores.
+        As in cv_scores, with the threshold 0.5.
     oof : pandas.Series
         Out-of-fold churn probability of every validation row, indexed by (cutoff, userId).
-    t_tuned : float
-        Threshold that maximizes the balanced accuracy of all the out-of-fold predictions.
     """
     parts = []
     for _, _, train_rows, val_rows in cv_folds(X.index, **fold_args):
         fitted = clone(model).fit(X[train_rows], y[train_rows])
         parts.append(pd.Series(fitted.predict_proba(X[val_rows])[:, 1], index=X.index[val_rows]))
     oof = pd.concat(parts).sort_index()
-    scores, t_tuned = cv_scores(oof, y, threshold)
-    return scores, oof, t_tuned
+    return cv_scores(oof, y), oof
 
 
-def compare_cv(oof_a, oof_b, y, n_boot=200):
+def cv_row(scores):
     """
-    Is model b better than model a? Paired bootstrap over the users.
-
-    The change from a to b of the AUC and of the balanced accuracy at 0.5
-    (each the mean over the validation cutoffs) is computed on all the users,
-    then again on n_boot samples of users drawn with replacement, each user
-    with all their rows. Both predictions must be on the same rows (same folds).
-
-    Parameters
-    ----------
-    oof_a, oof_b : pandas.Series
-        Out-of-fold probabilities of the two models, same index (cutoff, userId).
-    y : pandas.Series
-        Labels, indexed by (cutoff, userId).
-    n_boot : int, default 200
-        Number of bootstrap samples (seed RANDOM_STATE).
+    One row of a comparison table, from the scores of cv_scores or cross_validate.
 
     Returns
     -------
-    result : dict
-        d_auc and d_ba (b - a) with their 5% and 95% bootstrap quantiles, and a
-        verdict: "better" if a 5% quantile is above 0 and no 95% quantile is
-        below 0, "worse" if a 95% quantile is below 0, "inconclusive" otherwise.
+    row : pandas.Series
+        The AUC at each validation cutoff ("auc 02 Nov", ...), its mean and its
+        standard deviation ("auc mean", "auc std"), and the mean balanced
+        accuracy at 0.5 over the cutoffs ("ba at 0.5").
     """
-    if not oof_a.index.equals(oof_b.index):
-        raise ValueError("oof_a and oof_b must have the same rows")
-    labels = y.loc[oof_a.index].to_numpy()
-    p_a, p_b = oof_a.to_numpy(), oof_b.to_numpy()
-    cutoffs = np.asarray(oof_a.index.get_level_values("cutoff"))
-    # the user of each row as a number 0, 1, 2, ...: the bootstrap draws users, not rows
-    user_codes, users = pd.factorize(oof_a.index.get_level_values("userId"))
+    row = scores["auc"].add_prefix("auc ")
+    row["ba at 0.5"] = scores.loc["mean", "ba"]
+    return row
 
-    def mean_scores(p, weight):
-        """AUC and balanced accuracy at 0.5, mean over the cutoffs, each row counted weight times."""
-        auc, ba = [], []
-        for val_cutoff in np.unique(cutoffs):
-            rows = cutoffs == val_cutoff
-            w = None if weight is None else weight[rows]
-            auc.append(roc_auc_score(labels[rows], p[rows], sample_weight=w))
-            ba.append(balanced_accuracy_score(labels[rows], p[rows] >= 0.5, sample_weight=w))
-        return np.array([np.mean(auc), np.mean(ba)])
 
-    def change(weight=None):
-        """Change of (AUC, balanced accuracy) from model a to model b."""
-        return mean_scores(p_b, weight) - mean_scores(p_a, weight)
+def cv_table(models, X, y, **fold_args):
+    """
+    Cross-validate each model of a dict: one row of scores per model.
 
-    # each sample draws as many users as there are, with replacement:
-    # a row then counts as many times as its user was drawn
-    rng = np.random.default_rng(RANDOM_STATE)
-    boot = []
-    for _ in range(n_boot):
-        drawn = rng.integers(0, len(users), len(users))
-        times_drawn = np.bincount(drawn, minlength=len(users))
-        boot.append(change(times_drawn[user_codes]))
-    low, high = np.quantile(boot, 0.05, axis=0), np.quantile(boot, 0.95, axis=0)
+    The AUC is shown at each validation cutoff, because one cutoff alone moves
+    by chance: a model or a feature counts as a gain only if it raises the AUC
+    at every cutoff.
 
-    if (high < 0).any():
-        verdict = "worse"
-    elif (low > 0).any():
-        verdict = "better"
-    else:
-        verdict = "inconclusive"
-    d_auc, d_ba = change()
-    values = {"d_auc": d_auc, "d_auc_5%": low[0], "d_auc_95%": high[0],
-              "d_ba": d_ba, "d_ba_5%": low[1], "d_ba_95%": high[1]}
-    result = {key: round(float(value), 4) for key, value in values.items()}
-    result["verdict"] = verdict
-    return result
+    Parameters
+    ----------
+    models : dict
+        Name of the model -> unfitted classifier.
+    X, y : pandas.DataFrame, pandas.Series
+        As in cross_validate.
+    **fold_args
+        Passed to cv_folds (val_cutoffs, train_cutoffs).
+
+    Returns
+    -------
+    table : pandas.DataFrame
+        One row per model (cv_row), rounded to 4 decimals.
+    oof : dict
+        Name of the model -> its out-of-fold churn probabilities.
+    """
+    rows, oof = {}, {}
+    for name, model in models.items():
+        scores, oof[name] = cross_validate(model, X, y, **fold_args)
+        rows[name] = cv_row(scores)
+    return pd.DataFrame(rows).T.round(4), oof

@@ -5,7 +5,7 @@
 ```
 data/*.parquet ──► utils.py, trend_features.py ──► X, y ──► notebook: model ──► utils.py ──────────► results.md
                   (labels, features,                                            (cross_validate,
-                   page shares)                                                  compare_cv)
+                   page shares)                                                  cv_table)
                                                             05_final ──► evaluation.py ──► submissions/ ──► Kaggle
                                                                          (make_submission)
 ```
@@ -29,7 +29,7 @@ The final model is trained like a fold that validates at 20 Nov, on every snapsh
 
 The Kaggle leaderboard shows only part of the test, and the final evaluation uses data that are not on Kaggle: models are chosen by cross-validation, not by the leaderboard.
 
-Every experiment notebook follows the same steps: build the data with `utils.py` (and `trend_features.py` for the page shares), score each model with `cross_validate`, compare two models with `compare_cv` (a paired bootstrap over the users), add a row to `results.md`. AUC is the main criterion, the balanced accuracy at 0.5 the score of the task. Only `05_final` predicts the test and submits. Shared code is never copied into a notebook.
+Every experiment notebook follows the same steps: build the data with `utils.py` (and `trend_features.py` for the page shares), score the models with `cv_table` (one row per model: the AUC at each validation cutoff, its mean and standard deviation, the balanced accuracy at 0.5), add a row to `results.md`. AUC is the main criterion, the balanced accuracy at 0.5 the score of the task. One cutoff alone moves by chance, so a change counts as a gain only if it raises the AUC at all three cutoffs. Only `05_final` predicts the test and submits. Shared code is never copied into a notebook.
 
 ## Final model
 
@@ -41,7 +41,7 @@ In cross-validation it scores AUC 0.733 and balanced accuracy 0.673; on the publ
 
 1. Put the competition files in `data/`: `train.parquet`, `test.parquet` and `example_submission.csv`.
 2. Install the packages of `requirements.txt` (Python 3.14). `00_eda` loads every column of the data, about 7 GB of RAM; the other notebooks load only the columns they need, about 1.5 GB.
-3. Run `test_utils.ipynb` (every check prints True), then the notebooks in order with Restart & Run All: `03_trees` takes about 30 minutes, the others a few minutes each. `05_final` writes the submission to `submissions/05_final.csv`.
+3. Run `test_utils.ipynb` (every check prints True), then the notebooks in order with Restart & Run All: each takes a few minutes, `03_trees` and `04_trend` the longest (under 10 minutes each). `05_final` writes the submission to `submissions/05_final.csv`.
 
 ## Files
 
@@ -53,7 +53,7 @@ In cross-validation it scores AUC 0.733 and balanced accuracy 0.673; on the publ
 | `00_eda.ipynb` | Data exploration, and which pages lead to a cancellation |
 | `01_baseline.ipynb` | Always-0 and hand-written rule: the scores to beat, first submission |
 | `02_logistic.ipynb` | Logistic regression: counts, rates per day, then cross-validation |
-| `03_trees.ipynb` | Gradient boosting and forests; why validation keeps the users apart |
+| `03_trees.ipynb` | Gradient boosting against the logistic regression; why validation keeps the users apart |
 | `04_trend.ipynb` | Recent activity (no gain) and page shares: the 24 final features |
 | `05_final.ipynb` | Final model: cross-validation of the two models and their average, training on the final snapshots, test predictions and submission |
 | `test_utils.ipynb`, `test_evaluation.ipynb` | Checks that the shared code works (labels, no leakage, submission format) |

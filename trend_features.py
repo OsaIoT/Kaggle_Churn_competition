@@ -221,27 +221,3 @@ def make_recent_rates(df, cutoff, days=7):
     rates = counts.div(window_days, axis=0)
     rates.columns = [f"{name}_per_day_{days}d" for name in rates.columns]
     return rates.astype("float64")
-
-
-def add_recent_rates(X, df, days=7):
-    """
-    Add the recent-window rates of make_recent_rates to a stacked dataset, at every cutoff of its index.
-
-    Parameters
-    ----------
-    X : pandas.DataFrame
-        Indexed by (cutoff, userId), e.g. from utils.build_cv_dataset.
-    df : pandas.DataFrame
-        The event log X was built from, with the columns userId, time, page and sessionId.
-    days : int, default 7
-        Length of the window.
-
-    Returns
-    -------
-    X : pandas.DataFrame
-        The same rows, with the 6 columns of make_recent_rates added at the end.
-    """
-    cutoffs = X.index.get_level_values("cutoff").unique()
-    rates = pd.concat([make_recent_rates(df, cutoff, days) for cutoff in cutoffs],
-                      keys=cutoffs, names=["cutoff", "userId"])
-    return X.join(rates)
