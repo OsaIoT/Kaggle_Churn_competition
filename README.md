@@ -31,6 +31,18 @@ The Kaggle leaderboard shows only part of the test, and the final evaluation use
 
 Every experiment notebook follows the same steps: build the data with `utils.py` (and `trend_features.py` for the page shares), score each model with `cross_validate`, compare two models with `compare_cv` (a paired bootstrap over the users), add a row to `results.md`. AUC is the main criterion, the balanced accuracy at 0.5 the score of the task. Only `05_final` predicts the test and submits. Shared code is never copied into a notebook.
 
+## Final model
+
+The average of the churn probabilities of a logistic regression (log of the features, scaling) and of gradient boosting (`HistGradientBoostingClassifier`, strongly regularized), both with balanced class weights, on 24 features: 7 activity features (rates per day over the whole history) and the share of each of the 17 pages among the user's events, pulled toward the average share for users with few events. A user is predicted to churn if the average is at least 0.5; anonymous test users (logged-out or guest events) get 0.
+
+In cross-validation it scores AUC 0.733 and balanced accuracy 0.673; on the public part of the Kaggle test, 0.693.
+
+## How to run
+
+1. Put the competition files in `data/`: `train.parquet`, `test.parquet` and `example_submission.csv`.
+2. Install the packages of `requirements.txt` (Python 3.14). `00_eda` loads every column of the data, about 7 GB of RAM; the other notebooks load only the columns they need, about 1.5 GB.
+3. Run `test_utils.ipynb` (every check prints True), then the notebooks in order with Restart & Run All: `03_trees` takes about 30 minutes, the others a few minutes each. `05_final` writes the submission to `submissions/05_final.csv`.
+
 ## Files
 
 | File | What it does |
@@ -43,6 +55,7 @@ Every experiment notebook follows the same steps: build the data with `utils.py`
 | `02_logistic.ipynb` | Logistic regression: counts, rates per day, then cross-validation |
 | `03_trees.ipynb` | Gradient boosting and forests; why validation keeps the users apart |
 | `04_trend.ipynb` | Recent activity (no gain) and page shares: the 24 final features |
+| `05_final.ipynb` | Final model: cross-validation of the two models and their average, training on the final snapshots, test predictions and submission |
 | `test_utils.ipynb`, `test_evaluation.ipynb` | Checks that the shared code works (labels, no leakage, submission format) |
 | `results.md` | Score of every experiment, on validation and on Kaggle |
 | `requirements.txt` | Python packages |

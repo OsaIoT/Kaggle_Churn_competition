@@ -34,3 +34,4 @@ Le righe segnate (CV) sono la media sulle 3 date della cross-validation (2, 6 e 
 | 2026-12-08 | 04_trend | OsaIoT | tassi + quote di pagina shrunk, b = 30 (41) | HGB scelto in 03_trees (CV) | 0.6698 | 0.7278 | – |
 | 2026-12-08 | 04_trend | OsaIoT | 7 feature di attività + 17 quote shrunk (24) | log1p + scaler + LR balanced (CV) | 0.6655 | 0.7243 | – |
 | 2026-12-08 | 04_trend | OsaIoT | 7 feature di attività + 17 quote shrunk (24) | HGB scelto in 03_trees (CV) | 0.6701 | 0.7275 | – |
+| 2026-12-10 | 05_final | OsaIoT | 7 feature di attività + 17 quote shrunk (24) | media delle probabilità di LR e HGB, soglia 0.5 (CV); il modello finale è allenato sui 7 snapshot 17 ott – 10 nov | 0.6734 | 0.7328 | 0.693 (submission del 4 dic) |
